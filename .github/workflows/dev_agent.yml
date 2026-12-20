@@ -1,9 +1,12 @@
-name: AI Agents (Jira to PR)
+name: Developer agent
+run-name: ${{ github.event_name == 'workflow_run' && 'Developer agent (after PM agent)' || (inputs.dry_run && 'Developer agent (dry run)' || 'Developer agent') }}
 
 on:
-  schedule:
-    # Twice a day, in UTC. 18:17 UTC / 06:17 UTC = 07:17 and 19:17 in Auckland (NZDT).
-    - cron: "17 6,18 * * *"
+  # Starts by itself each time the PM agent workflow finishes, so a developer ticket the
+  # PM agent creates is worked straight away (the PM agent's schedule drives both).
+  workflow_run:
+    workflows: ["PM agent"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       developer_engine:
@@ -11,8 +14,12 @@ on:
         type: choice
         options: [default, gemini, claude]
         default: default
+      tickets:
+        description: "Optional: ticket keys to work, comma-separated (e.g. RES-5,RES-6). Leave blank to pick up every 'ai-ready' ticket."
+        type: string
+        default: ""
       dry_run:
-        description: "Read Jira and run the agents, but write nothing to GitHub or Jira"
+        description: "Read Jira and run the Developer, but write nothing to GitHub or Jira"
         type: boolean
         default: false
 
@@ -20,34 +27,30 @@ permissions:
   contents: read
 
 concurrency:
-  group: ai-agents
+  group: dev-agent
   cancel-in-progress: false
 
 env:
   # THE SWITCH. Order: the choice on a manual run > the DEVELOPER_ENGINE repo variable > gemini.
-  #   gemini = Developer runs on the Gemini free tier inside agent_loop.py
+  #   gemini = Developer runs on the Gemini free tier inside dev_agent.py
   #   claude = Developer runs as Claude Code in the "claude-developer" job below
   DEVELOPER_ENGINE: ${{ (inputs.developer_engine != 'default' && inputs.developer_engine) || vars.DEVELOPER_ENGINE || 'gemini' }}
   DRY_RUN: ${{ inputs.dry_run || 'false' }}
   TARGET_REPO: ${{ vars.TARGET_REPO || github.repository }}   # owner/repo that receives PRs
-  # --- Jira (Settings > Secrets and variables > Actions) ---
+  # --- Only the Developer's own logins. The PM agent's credentials are not passed here. ---
   JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}       # https://yourcompany.atlassian.net
-  # Each agent logs in to Jira/Confluence as its own account.
-  # PM agent: reads intake tickets, publishes the spec to Confluence, creates the developer ticket.
-  PM_JIRA_EMAIL: ${{ secrets.PM_JIRA_EMAIL || secrets.JIRA_EMAIL }}
-  PM_JIRA_API_TOKEN: ${{ secrets.PM_JIRA_API_TOKEN || secrets.JIRA_API_TOKEN }}
-  # Developer: every Jira comment and transition on the developer ticket.
   DEV_JIRA_EMAIL: ${{ secrets.DEV_JIRA_EMAIL || secrets.JIRA_EMAIL }}
   DEV_JIRA_API_TOKEN: ${{ secrets.DEV_JIRA_API_TOKEN || secrets.JIRA_API_TOKEN }}
+  JIRA_PROJECT_KEY: ${{ vars.JIRA_PROJECT_KEY }}    # default: all projects
+  JIRA_LABEL: ${{ vars.JIRA_LABEL }}                # developer tickets; default: ai-ready
   JIRA_DONE_STATUS: ${{ vars.JIRA_DONE_STATUS }}    # default: Done
-  # Only needed when Confluence is on a different Atlassian site from Jira,
-  # e.g. https://other-site.atlassian.net/wiki. Default: <JIRA_BASE_URL>/wiki
-  CONFLUENCE_BASE_URL: ${{ vars.CONFLUENCE_BASE_URL }}
 
 jobs:
-  # The PM agent always runs here on the free tier. With DEVELOPER_ENGINE=gemini the
-  # Developer, the PR and the Jira update happen here too (the original behaviour).
-  run-agents:
+  # With DEVELOPER_ENGINE=gemini the Developer, the PR and the Jira update all happen here.
+  # With claude this job only hands each specification to the claude-developer job.
+  dev-agent:
+    # Never follow a PM dry run (or a cancelled PM run) with real changes.
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion != 'cancelled' && !contains(github.event.workflow_run.display_title, 'dry run')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -72,24 +75,20 @@ jobs:
           echo "engine=$DEVELOPER_ENGINE" >> "$GITHUB_OUTPUT"
           echo "Developer engine: **$DEVELOPER_ENGINE**" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Run agent loop
+      - name: Run the Developer agent
         id: loop
-        run: python agent_loop.py
+        run: python dev_agent.py
         env:
-          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}           # PM agent: Groq (or Gemini) API key
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}     # Developer in gemini mode (not needed if LLM_PROVIDER=gemini)
+          TICKET_KEYS: ${{ inputs.tickets }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}     # free-tier Developer
           DEV_GH_PAT: ${{ secrets.DEV_GH_PAT || secrets.GH_MACHINE_PAT }}   # the Developer's GitHub token for the target repo
+          # Fallback only if GEMINI_API_KEY is not set: the Developer uses this provider and key.
+          LLM_API_KEY: ${{ secrets.GEMINI_API_KEY == '' && secrets.LLM_API_KEY || '' }}
+          LLM_PROVIDER: ${{ vars.LLM_PROVIDER }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
           # --- Optional variables; blanks fall back to defaults ---
           BASE_BRANCH: ${{ vars.BASE_BRANCH }}              # default: repo default branch
-          LLM_PROVIDER: ${{ vars.LLM_PROVIDER }}            # groq (default) | gemini
-          LLM_MODEL: ${{ vars.LLM_MODEL }}                  # default: openai/gpt-oss-120b on Groq
           DEVELOPER_MODEL: ${{ vars.DEVELOPER_MODEL }}      # gemini mode only; default: gemini-2.5-flash
-          JIRA_PROJECT_KEY: ${{ vars.JIRA_PROJECT_KEY }}    # default: all projects
-          PM_JIRA_LABEL: ${{ vars.PM_JIRA_LABEL }}          # intake tickets for the PM agent; default: pm-ready
-          JIRA_LABEL: ${{ vars.JIRA_LABEL }}                # developer tickets; default: ai-ready
-          PM_DONE_STATUS: ${{ vars.PM_DONE_STATUS }}        # where the PM agent moves the intake ticket; default: Done
-          DEV_ISSUE_TYPE: ${{ vars.DEV_ISSUE_TYPE }}        # issue type of the developer ticket; default: Task
-          CONFLUENCE_SPEC_PARENT_ID: ${{ vars.CONFLUENCE_SPEC_PARENT_ID }}   # default: under the requirements page
           OUTPUT_ROOT: ${{ vars.OUTPUT_ROOT }}              # optional top folder above <project>/<use-case>/; default: none
           MAX_TICKETS_PER_RUN: ${{ vars.MAX_TICKETS_PER_RUN }}   # default: 3
           HANDOFF_DIR: handoff
@@ -105,8 +104,8 @@ jobs:
   # Only runs with DEVELOPER_ENGINE=claude: one ticket at a time, Claude Code edits the
   # target repo and runs its tests, then plain git/gh steps push the branch and open the PR.
   claude-developer:
-    needs: run-agents
-    if: ${{ !cancelled() && needs.run-agents.outputs.engine == 'claude' && needs.run-agents.outputs.tickets != '' && needs.run-agents.outputs.tickets != '[]' }}
+    needs: dev-agent
+    if: ${{ !cancelled() && needs.dev-agent.outputs.engine == 'claude' && needs.dev-agent.outputs.tickets != '' && needs.dev-agent.outputs.tickets != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -116,7 +115,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        ticket: ${{ fromJSON(needs.run-agents.outputs.tickets) }}
+        ticket: ${{ fromJSON(needs.dev-agent.outputs.tickets) }}
     env:
       TICKET_KEY: ${{ matrix.ticket }}
     steps:
@@ -126,7 +125,7 @@ jobs:
       - name: Set the agent scripts aside
         run: |
           mkdir -p "$RUNNER_TEMP/agents"
-          cp agent_loop.py requirements.txt "$RUNNER_TEMP/agents/"
+          cp dev_agent.py agents_common.py requirements.txt "$RUNNER_TEMP/agents/"
 
       - name: Check out the target repo
         uses: actions/checkout@v4
@@ -144,7 +143,7 @@ jobs:
 
       - name: Place the specification in the project folder
         run: |
-          # agent_loop.py builds this from slugs only: lower-case letters, digits, hyphens and slashes.
+          # dev_agent.py builds this from slugs only: lower-case letters, digits, hyphens and slashes.
           AGENT_FOLDER="$(jq -r .folder "$RUNNER_TEMP/handoff/$TICKET_KEY/meta.json")"
           if ! printf '%s' "$AGENT_FOLDER" | grep -Eq '^[a-z0-9-]+(/[a-z0-9-]+)*$'; then
             echo "::error::Unexpected repository folder: $AGENT_FOLDER"
@@ -248,14 +247,14 @@ jobs:
         run: pip install -r "$RUNNER_TEMP/agents/requirements.txt"
 
       - name: Comment on Jira and move the ticket to Done
-        run: python "$RUNNER_TEMP/agents/agent_loop.py"
+        run: python "$RUNNER_TEMP/agents/dev_agent.py"
         env:
           AGENT_PHASE: finalize
           PR_URL: ${{ steps.pr.outputs.pr_url }}
 
       - name: Record a failure on the Jira ticket
         if: ${{ failure() }}
-        run: python "$RUNNER_TEMP/agents/agent_loop.py"
+        run: python "$RUNNER_TEMP/agents/dev_agent.py"
         env:
           AGENT_PHASE: fail
           FAILURE_REASON: "The Claude Developer job failed. See the workflow run:"
