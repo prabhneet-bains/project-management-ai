@@ -14,8 +14,8 @@ Confluence as the PM account only. For every intake ticket in "To Do" labelled
      specification and states the repository folder (<project>/<use-case>).
   5. Comments on the intake ticket and moves it to Done.
 
-It never touches GitHub. The Developer agent (dev_agent.py, its own workflow) picks
-up the "ai-ready" tickets; its workflow starts automatically when this one finishes.
+It never touches GitHub and never starts the Developer agent. The Developer agent
+(dev_agent.py, its own workflow) picks up the "ai-ready" tickets only when you run it.
 
 Environment:
   JIRA_BASE_URL                      Atlassian site, e.g. https://yourcompany.atlassian.net

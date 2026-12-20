@@ -1,5 +1,4 @@
 name: PM agent
-# The Developer agent workflow watches for this name, and skips its run after a dry run.
 run-name: ${{ inputs.dry_run && 'PM agent (dry run)' || 'PM agent' }}
 
 on:

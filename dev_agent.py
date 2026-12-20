@@ -2,8 +2,8 @@
 """
 dev_agent.py - the Developer agent.
 
-Runs in its own workflow (.github/workflows/dev_agent.yml), which starts automatically
-when the PM agent's workflow finishes (or on demand). It logs in to Jira as the
+Runs in its own workflow (.github/workflows/dev_agent.yml), only when you start it
+from the Actions tab; nothing triggers it automatically. It logs in to Jira as the
 Developer account and to GitHub with the Developer's token, and never sees the PM
 agent's credentials. For every developer ticket in "To Do" labelled "ai-ready" it:
 

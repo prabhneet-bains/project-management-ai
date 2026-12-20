@@ -1,12 +1,9 @@
 name: Developer agent
-run-name: ${{ github.event_name == 'workflow_run' && 'Developer agent (after PM agent)' || (inputs.dry_run && 'Developer agent (dry run)' || 'Developer agent') }}
+run-name: ${{ inputs.dry_run && 'Developer agent (dry run)' || 'Developer agent' }}
 
 on:
-  # Starts by itself each time the PM agent workflow finishes, so a developer ticket the
-  # PM agent creates is worked straight away (the PM agent's schedule drives both).
-  workflow_run:
-    workflows: ["PM agent"]
-    types: [completed]
+  # Manual only: run it from Actions > Developer agent > Run workflow when you are ready.
+  # The PM agent never starts it.
   workflow_dispatch:
     inputs:
       developer_engine:
@@ -49,8 +46,6 @@ jobs:
   # With DEVELOPER_ENGINE=gemini the Developer, the PR and the Jira update all happen here.
   # With claude this job only hands each specification to the claude-developer job.
   dev-agent:
-    # Never follow a PM dry run (or a cancelled PM run) with real changes.
-    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion != 'cancelled' && !contains(github.event.workflow_run.display_title, 'dry run')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
