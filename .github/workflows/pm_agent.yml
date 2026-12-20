@@ -1,0 +1,60 @@
+name: PM agent
+# The Developer agent workflow watches for this name, and skips its run after a dry run.
+run-name: ${{ inputs.dry_run && 'PM agent (dry run)' || 'PM agent' }}
+
+on:
+  schedule:
+    # Twice a day, in UTC. 18:17 UTC / 06:17 UTC = 07:17 and 19:17 in Auckland (NZDT).
+    - cron: "17 6,18 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Read Jira and write the specifications, but publish nothing to Confluence or Jira"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pm-agent
+  cancel-in-progress: false
+
+jobs:
+  pm-agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run the PM agent
+        run: python pm_agent.py
+        env:
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          # --- Secrets: only the PM agent's own logins. No GitHub token is passed here. ---
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}       # https://yourcompany.atlassian.net
+          PM_JIRA_EMAIL: ${{ secrets.PM_JIRA_EMAIL || secrets.JIRA_EMAIL }}
+          PM_JIRA_API_TOKEN: ${{ secrets.PM_JIRA_API_TOKEN || secrets.JIRA_API_TOKEN }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}           # Groq (or Gemini) API key
+          # --- Optional variables; blanks fall back to defaults ---
+          CONFLUENCE_BASE_URL: ${{ vars.CONFLUENCE_BASE_URL }}   # only if Confluence is on another site
+          LLM_PROVIDER: ${{ vars.LLM_PROVIDER }}            # groq (default) | gemini
+          LLM_MODEL: ${{ vars.LLM_MODEL }}                  # default: openai/gpt-oss-120b on Groq
+          JIRA_PROJECT_KEY: ${{ vars.JIRA_PROJECT_KEY }}    # default: all projects
+          PM_JIRA_LABEL: ${{ vars.PM_JIRA_LABEL }}          # intake tickets for the PM agent; default: pm-ready
+          JIRA_LABEL: ${{ vars.JIRA_LABEL }}                # label put on developer tickets; default: ai-ready
+          JIRA_DONE_STATUS: ${{ vars.JIRA_DONE_STATUS }}    # default: Done
+          PM_DONE_STATUS: ${{ vars.PM_DONE_STATUS }}        # where the intake ticket goes; default: JIRA_DONE_STATUS
+          DEV_ISSUE_TYPE: ${{ vars.DEV_ISSUE_TYPE }}        # issue type of the developer ticket; default: Task
+          CONFLUENCE_SPEC_PARENT_ID: ${{ vars.CONFLUENCE_SPEC_PARENT_ID }}   # default: under the requirements page
+          MAX_TICKETS_PER_RUN: ${{ vars.MAX_TICKETS_PER_RUN }}   # default: 3
